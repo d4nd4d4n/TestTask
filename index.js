@@ -5,6 +5,7 @@ function Game() {
     this.allCharacters = [];
     this.gameItems = {};
     this.player = null;
+    this.gameOver = false;
     this.fieldElement = document.querySelector('.field');
     this.hudHealth = document.getElementById('health');
     this.hudAttack = document.getElementById('attack');
@@ -14,6 +15,7 @@ Game.prototype.init = function() {
     this.createEmptyMap();
     this.makeRooms();
     this.makeCorridors();
+    this.ensureMapConnectivity();
     this.putItems();
     this.putPlayer();
     this.putEnemies(10);
@@ -103,6 +105,107 @@ Game.prototype.makeCorridors = function() {
     }
 };
 
+Game.prototype.ensureMapConnectivity = function() {
+    var visited = [];
+    for (var i = 0; i < this.height; i++) {
+        visited[i] = [];
+        for (var j = 0; j < this.width; j++) {
+            visited[i][j] = false;
+        }
+    }
+
+    var startX = -1, startY = -1;
+    for (var y = 0; y < this.height && startX === -1; y++) {
+        for (var x = 0; x < this.width && startX === -1; x++) {
+            if (this.gameMap[y][x] === 'E') {
+                startX = x;
+                startY = y;
+                break;
+            }
+        }
+    }
+
+    if (startX === -1) return;
+
+    var queue = [{x: startX, y: startY}];
+    visited[startY][startX] = true;
+    var accessibleTiles = [];
+
+    var directions = [{x: 0, y: -1}, {x: 0, y: 1}, {x: -1, y: 0}, {x: 1, y: 0}];
+
+    while (queue.length > 0) {
+        var current = queue.shift();
+        accessibleTiles.push(current);
+
+        for (var d = 0; d < directions.length; d++) {
+            var nx = current.x + directions[d].x;
+            var ny = current.y + directions[d].y;
+
+            if (nx >= 0 && nx < this.width && ny >= 0 && ny < this.height &&
+                !visited[ny][nx] && this.gameMap[ny][nx] === 'E') {
+                visited[ny][nx] = true;
+                queue.push({x: nx, y: ny});
+            }
+        }
+    }
+
+    var allEmptyTiles = [];
+    for (var y2 = 0; y2 < this.height; y2++) {
+        for (var x2 = 0; x2 < this.width; x2++) {
+            if (this.gameMap[y2][x2] === 'E') {
+                allEmptyTiles.push({x: x2, y: y2});
+            }
+        }
+    }
+
+    var inaccessibleTiles = [];
+    for (var i2 = 0; i2 < allEmptyTiles.length; i2++) {
+        var tile = allEmptyTiles[i2];
+        var found = false;
+        for (var j = 0; j < accessibleTiles.length; j++) {
+            if (accessibleTiles[j].x === tile.x && accessibleTiles[j].y === tile.y) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            inaccessibleTiles.push(tile);
+        }
+    }
+
+    for (var k = 0; k < inaccessibleTiles.length; k++) {
+        var target = inaccessibleTiles[k];
+
+        var closest = null;
+        var minDistance = Infinity;
+
+        for (var l = 0; l < accessibleTiles.length; l++) {
+            var dist = Math.abs(target.x - accessibleTiles[l].x) + Math.abs(target.y - accessibleTiles[l].y);
+            if (dist < minDistance) {
+                minDistance = dist;
+                closest = accessibleTiles[l];
+            }
+        }
+
+        if (closest) {
+            var dx = target.x - closest.x;
+            var dy = target.y - closest.y;
+
+            var startXCorr = Math.min(closest.x, target.x);
+            var endXCorr = Math.max(closest.x, target.x);
+            for (var xCorr = startXCorr; xCorr <= endXCorr; xCorr++) {
+                this.gameMap[closest.y][xCorr] = 'E';
+            }
+
+            var startYCorr = Math.min(closest.y, target.y);
+            var endYCorr = Math.max(closest.y, target.y);
+            for (var yCorr = startYCorr; yCorr <= endYCorr; yCorr++) {
+                this.gameMap[yCorr][target.x] = 'E';
+            }
+        }
+    }
+};
+
 Game.prototype.putItems = function() {
     this.gameItems = {};
     var self = this;
@@ -150,6 +253,7 @@ Game.prototype.putPlayer = function() {
     };
     this.player = hero;
     this.allCharacters.push(hero);
+    this.gameOver = false;
 };
 
 Game.prototype.putEnemies = function(count) {
@@ -285,6 +389,10 @@ Game.prototype.updateHUD = function() {
         this.hudHealth.textContent = healthPercent;
         this.hudHealth.style.color = this.healthToRGB(healthPercent);
         this.hudAttack.textContent = this.player.attack;
+        
+        if (this.player.hp <= 0) {
+            this.hudHealth.textContent = "0 (МЕРТВ)";
+        }
     }
 };
 
@@ -292,6 +400,14 @@ Game.prototype.setupControls = function() {
     var self = this;
     window.addEventListener('keydown', function(event) {
         if (!self.fieldElement) return;
+        
+        if (self.gameOver || (self.player && self.player.hp <= 0)) {
+            if (event.code === 'Space' || event.keyCode === 32) {
+                self.render();
+            }
+            return;
+        }
+
         var keyCode = event.code;
         var moved = false;
 
@@ -314,10 +430,19 @@ Game.prototype.setupControls = function() {
             self.enemyTurn();
             self.render();
         }
+        
+        if (self.player && self.player.hp <= 0) {
+            self.gameOver = true;
+            self.render();
+        }
     });
 };
 
 Game.prototype.tryMovePlayer = function(dx, dy) {
+    if (this.player.hp <= 0) {
+        return false;
+    }
+
     var newX = this.player.x + dx;
     var newY = this.player.y + dy;
 
@@ -353,6 +478,10 @@ Game.prototype.checkTileEvents = function(x, y) {
 };
 
 Game.prototype.playerAttack = function() {
+    if (this.player.hp <= 0) {
+        return;
+    }
+    
     var neighbors = this.getNeighbors(this.player.x, this.player.y);
     for (var i = 0; i < neighbors.length; i++) {
         var enemy = this.characterAt(neighbors[i].x, neighbors[i].y);
@@ -369,6 +498,10 @@ Game.prototype.attackCharacter = function(attacker, target) {
     if (target.hp > 0 && attacker.type === 'enemy' && target.type === 'hero') {
         target.hp -= target.attack;
         if (target.hp < 0) target.hp = 0;
+    }
+    
+    if (target.type === 'hero' && target.hp <= 0) {
+        this.gameOver = true;
     }
 };
 
